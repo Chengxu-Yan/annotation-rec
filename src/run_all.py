@@ -33,6 +33,9 @@ def main(csv_path):
     print("[2/3] 训练 / 打分 ...")
     rows = []
     for name, cls in models.REGISTRY.items():
+        if not getattr(cls, "ACTIVE", True):
+            print(f"      {name:<12} 跳过（待启用）")
+            continue
         t0 = time.time()
         m = cls().fit(train)
         t = test.copy()
