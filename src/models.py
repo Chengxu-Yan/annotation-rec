@@ -5,6 +5,7 @@
 新增模型只需继承 BaseModel 并 @register("名字")
 """
 import numpy as np
+import pandas as pd
 
 REGISTRY = {}
 
@@ -18,6 +19,7 @@ def register(name):
 
 class BaseModel:
     name = "base"
+    ACTIVE = True      # False = 暂不参与对比（缺数据/待启用）
 
     def fit(self, train_df):
         return self
@@ -213,3 +215,137 @@ class HyperLite(BaseModel):
             out[i] = s
         return out
 
+
+
+@register("KPTransfer")
+class KPTransfer(BaseModel):
+    """知识点迁移（轻量版）：把"知识点"当成跨内容复用的锚
+
+    思路（对应创新点 2：知识点锚定 → 跨书冷启动）：
+      1) 某知识点在全库的批注越多，越可能是热门知识点；
+      2) 读者历史上在这个知识点下活跃过，说明他现在也更可能在这里开口。
+    真实场景里，kp_id 由书册定制模块（黎宇芯）提供；这里用视频标签代理。
+    ⚠️ 需要“段落级知识点”才能区分同一内容下的不同候选：当前用视频标签代理，
+    组内候选共享同一 kp_id，无区分度，故默认不参与对比（ACTIVE=False）。
+    """
+    name = "KPTransfer"
+    ACTIVE = False
+    # 需要“段落级知识点”才能区分同一内容下的不同候选；
+    # 当前用视频标签代理，组内无区分度，故默认不参与对比。等书册定制交付后置 True。
+    ACTIVE = False
+
+    def fit(self, train_df):
+        pos = train_df[train_df["label"] == 1]
+        self.kp_pop = pos.groupby("kp_id").size().to_dict()
+        self.user_kp = pos.groupby(["uid_hash", "kp_id"]).size().to_dict()
+        self.max_pop = max(self.kp_pop.values()) if self.kp_pop else 1
+        return self
+
+    def score(self, df):
+        kp = df["kp_id"].to_numpy()
+        u = df["uid_hash"].to_numpy()
+        out = np.zeros(len(df), dtype=float)
+        for i in range(len(df)):
+            p = np.log1p(self.kp_pop.get(kp[i], 0)) / np.log1p(self.max_pop)
+            h = self.user_kp.get((u[i], kp[i]), 0)
+            out[i] = p + 0.5 * np.log1p(h)
+        return out
+
+# ============================================================================
+# 新闻推荐式基线（CROWN 简化版）：用户侧特征 + 候选侧特征 → 两层 MLP
+# 对应导师说的“新闻推荐”这一路（把一条批注当一条新闻来打分）
+# ============================================================================
+
+@register("NeuralRec")
+class NeuralRec(BaseModel):
+    """新闻推荐式基线（CROWN 简化）：候选特征 + 用户特征 → MLP，按“成对比较”训练
+
+    与逐点分类不同，这里用 pairwise（BPR）损失直接优化“同一组里谁排前面”，
+    更贴近排序任务，也避免正负样本极度不平衡导致的塌缩。
+    """
+    name = "NeuralRec"
+
+    def __init__(self, hidden=16, epochs=30, lr=0.08, neg_per_pos=4, seed=20261130):
+        self.hidden, self.epochs, self.lr = hidden, epochs, lr
+        self.neg_per_pos, self.seed = neg_per_pos, seed
+
+    @staticmethod
+    def _raw_feat(df):
+        t = df["f_textsim"].to_numpy(float)
+        p = df["f_pop"].to_numpy(float)
+        return np.column_stack([
+            t, p,
+            df["f_users"].to_numpy(float),
+            df["f_pos"].to_numpy(float),
+            np.log1p(df["f_hist_len"].to_numpy(float)),
+            t * p,
+        ])
+
+    @staticmethod
+    def _group_norm(df, X):
+        key = df["uid_hash"].astype(str) + "|" + df["bvid"].astype(str)
+        g = pd.DataFrame(X).groupby(key.values)
+        mu = g.transform("mean").to_numpy()
+        sd = g.transform("std").fillna(0).to_numpy() + 1e-6
+        return (X - mu) / sd
+
+    def _prep(self, df):
+        X = self._group_norm(df, self._raw_feat(df))
+        return (X - self.g_mu) / self.g_sd
+
+    def fit(self, train_df):
+        rng = np.random.default_rng(self.seed)
+        X0 = self._group_norm(train_df, self._raw_feat(train_df))
+        self.g_mu, self.g_sd = X0.mean(0), X0.std(0) + 1e-6
+        X = (X0 - self.g_mu) / self.g_sd
+        y = train_df["label"].to_numpy(int)
+
+        # 构造成对样本：每个正样本配 neg_per_pos 个同组负样本
+        key = (train_df["uid_hash"].astype(str) + "|" + train_df["bvid"].astype(str)).to_numpy()
+        pos_idx, neg_idx = [], []
+        order = np.argsort(key)
+        ks, xs = key[order], order
+        bounds = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1], True])
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            idx = xs[a:b]
+            pos = idx[y[idx] == 1]
+            neg = idx[y[idx] == 0]
+            if len(pos) == 0 or len(neg) == 0:
+                continue
+            for pi in pos[:3]:
+                pick = rng.choice(neg, size=min(self.neg_per_pos, len(neg)), replace=False)
+                pos_idx.extend([pi] * len(pick))
+                neg_idx.extend(pick)
+        pos_idx, neg_idx = np.array(pos_idx), np.array(neg_idx)
+        if len(pos_idx) == 0:
+            self.W1 = np.zeros((X.shape[1], self.hidden)); self.b1 = np.zeros(self.hidden)
+            self.W2 = np.zeros((self.hidden, 1)); self.b2 = np.zeros(1)
+            return self
+
+        d = X.shape[1]
+        self.W1 = rng.normal(0, 0.1, (d, self.hidden)); self.b1 = np.zeros(self.hidden)
+        self.W2 = rng.normal(0, 0.1, (self.hidden, 1)); self.b2 = np.zeros(1)
+
+        for _ in range(self.epochs):
+            hp = np.tanh(X[pos_idx] @ self.W1 + self.b1)
+            hn = np.tanh(X[neg_idx] @ self.W1 + self.b1)
+            sp = (hp @ self.W2 + self.b2).ravel()
+            sn = (hn @ self.W2 + self.b2).ravel()
+            g = 1.0 / (1.0 + np.exp(-(sp - sn)))          # sigmoid(Δ)
+            # d(-log sigmoid(Δ))/dΔ = -(1-g)
+            dsp = -(1 - g)[:, None] / len(pos_idx)
+            dsn = (1 - g)[:, None] / len(pos_idx)
+            gW2 = hp.T @ dsp + hn.T @ dsn
+            gb2 = dsp.sum(0) + dsn.sum(0)
+            ghp = (dsp @ self.W2.T) * (1 - hp ** 2)
+            ghn = (dsn @ self.W2.T) * (1 - hn ** 2)
+            gW1 = X[pos_idx].T @ ghp + X[neg_idx].T @ ghn
+            gb1 = ghp.sum(0) + ghn.sum(0)
+            self.W1 -= self.lr * gW1; self.b1 -= self.lr * gb1
+            self.W2 -= self.lr * gW2; self.b2 -= self.lr * gb2
+        return self
+
+    def score(self, df):
+        X = self._prep(df)
+        h = np.tanh(X @ self.W1 + self.b1)
+        return (h @ self.W2 + self.b2).ravel()
