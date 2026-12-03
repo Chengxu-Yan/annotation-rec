@@ -8,6 +8,10 @@
 | `text_cnn.py` | 字符级 CNN 编码批注文本（自训练） | NDCG@10 = 0.1643（低于热度 0.2111） |
 | `bert_features.py` | 用 bge-small-zh 编码读者历史与候选批注，取余弦 | 0.1788（低于热度） |
 | `cross_encoder.py` | 交叉编码器直接给 (历史, 批注) 打分 | 见 `results/cross_encoder_report.md` |
+| `reply_task.py` | 任务 B：批注级回复预测（真实回复作标签） | AUC 0.659 / 0.642 |
+| `reply_ablation.py` | 任务 B 消融与冷启动 | 文本 -0.049，回复数 -0.032 |
+| `reply_strong.py` | 任务 B 强基线（MLP / FM） | 均低于线性模型 |
+| `reply_hypergraph.py` | 用户—批注—知识点超图卷积 | 负结果（嵌入过拟合） |
 
 ## 依赖
 
