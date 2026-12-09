@@ -202,8 +202,8 @@ def main():
     print(f"AUC      = {a:.4f}")
     print(f"NDCG@10  = {n:.4f}")
     print("特征权重:", {f: round(float(v), 3) for f, v in zip(FEATS, w)})
-    print("\n参考：完整数据（315k 评论 / 78k 回复）上 AUC = 0.7577；"
-          "小样本只用于验证流程，数值会偏低或不稳定。")
+    print("\n说明：本演示只用了仓库自带的小样本（4 个视频），作用是验证流程是否跑通，")
+    print("      数值与论文不同属正常。论文使用完整数据（315k 评论 / 78k 回复），AUC = 0.7577。")
 
 
 if __name__ == "__main__":
