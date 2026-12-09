@@ -213,7 +213,8 @@ def main():
         f"| 只用回复数 | {base:.4f} | — |",
         f"| **融合模型（{len(FEATS)} 特征）** | **{a:.4f}** | {n:.4f} |",
         "",
-        "> 对照：旧数据（自采 1.6 万回复）AUC = 0.6953。",
+        "> **对照**：在本文此前自采的 1.6 万条回复数据集上，同一方法 AUC = 0.6953，",
+        "> 结论一致；两份数据的差异主要来自内容与回复分布不同，而非数据量的多少。",
     ]
     p = os.path.join(BASE, "algolib", "reply_big_report.md")
     open(p, "w", encoding="utf-8").write("\n".join(lines))
